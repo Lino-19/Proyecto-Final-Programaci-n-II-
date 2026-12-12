@@ -1,0 +1,970 @@
+@page "/"
+@rendermode InteractiveServer
+@inject OperacionApiClient Api
+
+<PageTitle>CoralBay Marine • Gestión de Excursiones Acuáticas</PageTitle>
+
+<div class="marine-shell">
+    <!-- TOP NAVBAR AZUL MARINO + ACENTOS NARANJA CORAL -->
+    <header class="navbar">
+        <div class="nav-left">
+            <div class="logo-mark">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M2 16c2.5-2 5-2 7.5 0s5 2 7.5 0 4.5-2 5 0"/>
+                    <path d="M2 20c2.5-2 5-2 7.5 0s5 2 7.5 0 4.5-2 5 0"/>
+                    <path d="M12 3v9"/>
+                    <path d="M12 3l6 5H6l6-5z"/>
+                </svg>
+            </div>
+            <div>
+                <div class="brand-title">CoralBay <span>Marine</span></div>
+                <div class="brand-sub">Sistema Distribuido de Reservas Acuáticas</div>
+            </div>
+        </div>
+
+        <nav class="nav-tabs">
+            <button class="tab-btn @(modulo == "resumen" ? "active" : "")" @onclick='() => CambiarModulo("resumen")'>
+                Panel Operativo
+            </button>
+            <button class="tab-btn @(modulo == "reservas" ? "active" : "")" @onclick='() => CambiarModulo("reservas")'>
+                Reservas &amp; Caja
+                @if (reservas.Count > 0)
+                {
+                    <span class="tab-count">@reservas.Count</span>
+                }
+            </button>
+            <button class="tab-btn @(modulo == "excursiones" ? "active" : "")" @onclick='() => CambiarModulo("excursiones")'>
+                Excursiones &amp; Flota
+            </button>
+            <button class="tab-btn @(modulo == "directorio" ? "active" : "")" @onclick='() => CambiarModulo("directorio")'>
+                Clientes &amp; Guías
+            </button>
+        </nav>
+
+        <div class="nav-right">
+            <span class="status-chip @(apiActiva ? "ok" : "err")">
+                <i class="led"></i>
+                @(apiActiva ? "SQL Server Conectado" : "Sin conexión API")
+            </span>
+            <button class="btn-ghost-light" @onclick="CargarDatos" title="Sincronizar">↻</button>
+        </div>
+    </header>
+
+    <!-- HERO BANNER MARINO -->
+    <section class="hero-strip">
+        <div class="hero-content">
+            <div>
+                <span class="hero-kicker">CLEAN ARCHITECTURE • .NET 8 WEB API + BLAZOR + SQL SERVER</span>
+                <h1>Control Integral de Salidas, Cupos y Reservas Marítimas</h1>
+                <p>Administra embarcaciones, manifiestos de pasajeros, guías certificados y cobros en tiempo real.</p>
+            </div>
+            <div class="hero-cta">
+                <button class="btn-coral" @onclick='() => CambiarModulo("reservas")'>+ Nueva Reserva</button>
+                <button class="btn-navy-outline" @onclick='() => CambiarModulo("excursiones")'>+ Programar Salida</button>
+            </div>
+        </div>
+    </section>
+
+    <div class="container">
+        @if (!string.IsNullOrWhiteSpace(alertaTexto))
+        {
+            <div class="alert-banner @(alertaError ? "err" : "ok")">
+                <span>@alertaTexto</span>
+                <button @onclick="() => alertaTexto = null">✕</button>
+            </div>
+        }
+
+        <!-- MÉTRICAS PRINCIPALES -->
+        <section class="metrics-grid">
+            <div class="metric-card">
+                <div class="metric-header">
+                    <span>SALIDAS PROGRAMADAS</span>
+                    <span class="pill-navy">Flota Activa</span>
+                </div>
+                <div class="metric-number">@excursiones.Count</div>
+                <div class="metric-foot">Rutas acuáticas habilitadas</div>
+            </div>
+
+            <div class="metric-card">
+                <div class="metric-header">
+                    <span>CUPOS DISPONIBLES</span>
+                    <span class="pill-cyan">@OcupacionGlobalPct()% ocupado</span>
+                </div>
+                <div class="metric-number">@excursiones.Sum(e => e.CupoDisponible) <span>/ @excursiones.Sum(e => e.CupoMaximo)</span></div>
+                <div class="metric-foot">Plazas listas para embarque</div>
+            </div>
+
+            <div class="metric-card">
+                <div class="metric-header">
+                    <span>PASAJEROS EN MANIFIESTO</span>
+                    <span class="pill-navy">@reservas.Count(r => r.Estado != "Cancelada") reservas</span>
+                </div>
+                <div class="metric-number">@reservas.Where(r => r.Estado != "Cancelada").Sum(r => r.ParticipantesCount)</div>
+                <div class="metric-foot">Participantes con control médico y nivel de nado</div>
+            </div>
+
+            <div class="metric-card highlight-coral">
+                <div class="metric-header">
+                    <span>INGRESOS COBRADOS</span>
+                    <span class="pill-white">Caja SQL</span>
+                </div>
+                <div class="metric-number">@reservas.Sum(r => r.TotalPagado).ToString("C")</div>
+                <div class="metric-foot">Por cobrar: <strong>@reservas.Where(r => r.Estado != "Cancelada").Sum(r => r.SaldoPendiente).ToString("C")</strong></div>
+            </div>
+        </section>
+
+        <!-- ==================== MÓDULO 1: PANEL OPERATIVO ==================== -->
+        @if (modulo == "resumen")
+        {
+            <div class="split-layout">
+                <div class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <h2>Cartelera de Excursiones Acuáticas</h2>
+                            <p>Selecciona una salida para reservar cupos directamente</p>
+                        </div>
+                        <input class="search-input" type="text" placeholder="Buscar tour o destino..." @bind="filtroExcursion" @bind:event="oninput" />
+                    </div>
+
+                    <div class="tour-grid">
+                        @foreach (var e in ExcursionesFiltradas)
+                        {
+                            var usados = e.CupoMaximo - e.CupoDisponible;
+                            var pct = e.CupoMaximo > 0 ? (int)Math.Round(usados * 100.0 / e.CupoMaximo) : 0;
+                            <div class="tour-card">
+                                <div class="tour-top">
+                                    <span class="cat-badge">@e.Categoria</span>
+                                    <span class="price-tag">@e.PrecioPorPersona.ToString("C") <small>/pax</small></span>
+                                </div>
+                                <h3>@e.Titulo</h3>
+                                <p class="tour-loc">📍 @e.Ubicacion • ⚓ @e.PuntoEncuentro</p>
+                                <div class="tour-meta">
+                                    <span>🗓 @e.FechaSalida.ToLocalTime().ToString("dd/MM/yyyy HH:mm") (@e.DuracionHoras h)</span>
+                                    <span>🧭 Guía: <strong>@e.NombreGuia</strong></span>
+                                </div>
+
+                                <div class="cap-box">
+                                    <div class="cap-labels">
+                                        <span>Disponibilidad</span>
+                                        <strong>@e.CupoDisponible de @e.CupoMaximo cupos libres</strong>
+                                    </div>
+                                    <div class="progress-track">
+                                        <div class="progress-bar @(pct >= 80 ? "high" : "")" style="width:@pct%"></div>
+                                    </div>
+                                </div>
+
+                                <button class="btn-coral-sm full" @onclick="() => IrAReservar(e.Id)">Reservar en esta salida →</button>
+                            </div>
+                        }
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <h2>Bitácora de Reservas Recientes</h2>
+                            <p>Estado de pago y pasajeros registrados</p>
+                        </div>
+                    </div>
+
+                    @if (reservas.Count == 0)
+                    {
+                        <div class="empty-box">
+                            <div class="empty-icon">⛵</div>
+                            <h3>Sin reservas registradas todavía</h3>
+                            <p>Haz clic en <strong>"Reservar en esta salida"</strong> en cualquiera de las excursiones para registrar pasajeros y probar el flujo completo.</p>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="table-scroll">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>Código</th>
+                                        <th>Cliente &amp; Tour</th>
+                                        <th>Pax</th>
+                                        <th>Cobrado / Total</th>
+                                        <th>Estado</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var r in reservas)
+                                    {
+                                        <tr>
+                                            <td><span class="code-pill">@r.CodigoReserva</span></td>
+                                            <td><strong>@r.ClienteNombre</strong><br /><small>@r.ExcursionTitulo</small></td>
+                                            <td>@r.ParticipantesCount</td>
+                                            <td><strong>@r.TotalPagado.ToString("C")</strong> <small>/ @r.TotalPagar.ToString("C")</small></td>
+                                            <td><span class="st-badge @ClaseEstado(r.Estado)">@r.Estado</span></td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+
+        <!-- ==================== MÓDULO 2: RESERVAS & CAJA ==================== -->
+        @if (modulo == "reservas")
+        {
+            <div class="split-layout">
+                <!-- FORMULARIO RESERVA -->
+                <div class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <h2>1. Nueva Reserva y Manifiesto de Pasajeros</h2>
+                            <p>Calcula el total automáticamente y descuenta cupos en SQL Server</p>
+                        </div>
+                    </div>
+
+                    <div class="grid-form-2">
+                        <div class="form-group">
+                            <label>Excursión Acuática</label>
+                            <select @bind="formReserva.ExcursionId">
+                                @foreach (var exc in excursiones)
+                                {
+                                    <option value="@exc.Id">@exc.Titulo — @exc.PrecioPorPersona.ToString("C") (@exc.CupoDisponible disp.)</option>
+                                }
+                            </select>
+                        </div>
+
+                        <div class="form-group">
+                            <label>Cliente Titular</label>
+                            <select @bind="formReserva.ClienteId">
+                                @foreach (var cli in clientes)
+                                {
+                                    <option value="@cli.Id">@cli.NombreCompleto (@cli.Documento)</option>
+                                }
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="pax-builder">
+                        <label>Agregar Participante al Manifiesto</label>
+                        <div class="pax-inputs">
+                            <input type="text" placeholder="Nombre del pasajero" @bind="paxNombre" />
+                            <input type="number" placeholder="Edad" @bind="paxEdad" min="1" max="110" />
+                            <select @bind="paxNivelNado">
+                                <option value="Principiante">Nado: Principiante</option>
+                                <option value="Intermedio">Nado: Intermedio</option>
+                                <option value="Avanzado">Nado: Avanzado</option>
+                                <option value="No sabe nadar">No sabe nadar (Chaleco)</option>
+                            </select>
+                            <input type="text" placeholder="Alergia / Obs. médica" @bind="paxObs" />
+                            <button type="button" class="btn-navy" @onclick="AgregarPasajero">+ Añadir</button>
+                        </div>
+                    </div>
+
+                    @if (listaPasajeros.Count > 0)
+                    {
+                        <div class="manifest-list">
+                            @foreach (var p in listaPasajeros)
+                            {
+                                <div class="manifest-row">
+                                    <div>
+                                        <strong>@p.NombreCompleto</strong>
+                                        <span>• @p.Edad años • @p.NivelNado • Obs: @p.ObservacionMedica</span>
+                                    </div>
+                                    <button type="button" @onclick="() => listaPasajeros.Remove(p)">Eliminar</button>
+                                </div>
+                            }
+                        </div>
+                    }
+
+                    <div class="form-group">
+                        <label>Notas Operativas (Transporte, equipo especial, dieta)</label>
+                        <input type="text" placeholder="Ej. Requieren 2 máscaras de snorkel talla infantil" @bind="formReserva.NotasOperativas" />
+                    </div>
+
+                    <div class="summary-strip">
+                        <div>
+                            <span>Pasajeros: <strong>@listaPasajeros.Count</strong></span>
+                            <span>Tarifa unitaria: <strong>@TarifaSeleccionada().ToString("C")</strong></span>
+                        </div>
+                        <div class="total-due">Total Reserva: <strong>@TotalEstimadoReserva().ToString("C")</strong></div>
+                    </div>
+
+                    <button class="btn-coral full" @onclick="GuardarReserva">Confirmar Reserva y Descontar Cupos</button>
+                </div>
+
+                <!-- FORMULARIO PAGOS -->
+                <div class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <h2>2. Caja y Cobros de Reservas</h2>
+                            <p>Registra abonos parciales o liquidación total</p>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label>Seleccionar Reserva con Saldo</label>
+                        <select @bind="formPago.ReservaId" @bind:after="AutocompletarMontoSaldo">
+                            <option value="0">-- Elige una reserva --</option>
+                            @foreach (var r in reservas.Where(x => x.Estado != "Cancelada"))
+                            {
+                                <option value="@r.Id">@r.CodigoReserva • @r.ClienteNombre (Saldo: @r.SaldoPendiente.ToString("C"))</option>
+                            }
+                        </select>
+                    </div>
+
+                    <div class="grid-form-2">
+                        <div class="form-group">
+                            <label>Monto a Cobrar (USD)</label>
+                            <input type="number" step="0.01" @bind="formPago.Monto" />
+                        </div>
+                        <div class="form-group">
+                            <label>Método de Pago</label>
+                            <select @bind="formPago.MetodoPago">
+                                <option>Transferencia Bancaria</option>
+                                <option>Tarjeta de Crédito / Débito</option>
+                                <option>Efectivo en Muelle</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label>Número de Comprobante / Referencia</label>
+                        <input type="text" placeholder="Ej. BHD-994821" @bind="formPago.Referencia" />
+                    </div>
+
+                    <button class="btn-navy full" @onclick="GuardarPago">Registrar Pago en SQL Server</button>
+                </div>
+            </div>
+
+            <!-- TABLA DE RESERVAS -->
+            <div class="panel mt-20">
+                <div class="panel-head">
+                    <div>
+                        <h2>Control General de Reservas</h2>
+                        <p>Gestiona pagos, consulta manifiestos o cancela reservas liberando cupos</p>
+                    </div>
+                </div>
+                <div class="table-scroll">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Código</th>
+                                <th>Cliente</th>
+                                <th>Excursión &amp; Salida</th>
+                                <th>Manifiesto de Participantes</th>
+                                <th>Total</th>
+                                <th>Pagado</th>
+                                <th>Saldo</th>
+                                <th>Estado</th>
+                                <th>Acción</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var r in reservas)
+                            {
+                                <tr>
+                                    <td><span class="code-pill">@r.CodigoReserva</span></td>
+                                    <td><strong>@r.ClienteNombre</strong></td>
+                                    <td>@r.ExcursionTitulo<br /><small>@r.FechaSalida.ToLocalTime().ToString("dd/MM/yyyy HH:mm")</small></td>
+                                    <td>@string.Join(", ", r.NombresParticipantes)</td>
+                                    <td>@r.TotalPagar.ToString("C")</td>
+                                    <td>@r.TotalPagado.ToString("C")</td>
+                                    <td><strong>@r.SaldoPendiente.ToString("C")</strong></td>
+                                    <td><span class="st-badge @ClaseEstado(r.Estado)">@r.Estado</span></td>
+                                    <td>
+                                        @if (r.Estado != "Cancelada")
+                                        {
+                                            <button class="btn-cancel-sm" @onclick="() => CancelarReserva(r.Id)">Cancelar</button>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        }
+
+        <!-- ==================== MÓDULO 3: EXCURSIONES & FLOTA ==================== -->
+        @if (modulo == "excursiones")
+        {
+            <div class="split-layout">
+                <div class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <h2>Programar Nueva Excursión Acuática</h2>
+                            <p>Configura embarcación, muelle, tarifa, capacidad y guía asignado</p>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label>Nombre de la Excursión</label>
+                        <input type="text" placeholder="Ej. Catamarán Bahía de Samaná & Cayo Levantado" @bind="formExcursion.Titulo" />
+                    </div>
+
+                    <div class="grid-form-2">
+                        <div class="form-group">
+                            <label>Destino / Zona Costera</label>
+                            <input type="text" placeholder="Ej. Samaná • Costa Noreste" @bind="formExcursion.Ubicacion" />
+                        </div>
+                        <div class="form-group">
+                            <label>Punto de Encuentro (Muelle)</label>
+                            <input type="text" placeholder="Ej. Marina Puerto Bahía" @bind="formExcursion.PuntoEncuentro" />
+                        </div>
+                    </div>
+
+                    <div class="grid-form-2">
+                        <div class="form-group">
+                            <label>Categoría</label>
+                            <select @bind="formExcursion.Categoria">
+                                <option value="1">Catamarán</option>
+                                <option value="2">Snorkel</option>
+                                <option value="3">Buceo</option>
+                                <option value="4">Avistamiento</option>
+                                <option value="5">Lancha Privada</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label>Fecha y Hora de Zarpe</label>
+                            <input type="datetime-local" @bind="formExcursion.FechaSalida" />
+                        </div>
+                    </div>
+
+                    <div class="grid-form-3">
+                        <div class="form-group">
+                            <label>Duración (h)</label>
+                            <input type="number" min="1" max="24" @bind="formExcursion.DuracionHoras" />
+                        </div>
+                        <div class="form-group">
+                            <label>Tarifa / Pax ($)</label>
+                            <input type="number" step="0.01" @bind="formExcursion.PrecioPorPersona" />
+                        </div>
+                        <div class="form-group">
+                            <label>Cupo Máximo</label>
+                            <input type="number" min="1" max="200" @bind="formExcursion.CupoMaximo" />
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label>Guía Acuático Certificado</label>
+                        <select @bind="formExcursion.GuiaId">
+                            @foreach (var g in guias)
+                            {
+                                <option value="@g.Id">@g.NombreCompleto — @g.DetalleExtra</option>
+                            }
+                        </select>
+                    </div>
+
+                    <button class="btn-coral full" @onclick="GuardarExcursion">Publicar Excursión en Catálogo</button>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <h2>Inventario de Salidas Programadas</h2>
+                            <p>Control de cupos máximos vs. disponibles</p>
+                        </div>
+                    </div>
+                    <div class="table-scroll">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Excursión &amp; Muelle</th>
+                                    <th>Tipo</th>
+                                    <th>Guía</th>
+                                    <th>Zarpe</th>
+                                    <th>Cupos</th>
+                                    <th>Tarifa</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var e in excursiones)
+                                {
+                                    <tr>
+                                        <td><strong>@e.Titulo</strong><br /><small>@e.PuntoEncuentro</small></td>
+                                        <td><span class="cat-badge">@e.Categoria</span></td>
+                                        <td>@e.NombreGuia</td>
+                                        <td>@e.FechaSalida.ToLocalTime().ToString("dd/MM/yyyy HH:mm")</td>
+                                        <td><strong>@e.CupoDisponible</strong> / @e.CupoMaximo</td>
+                                        <td><strong>@e.PrecioPorPersona.ToString("C")</strong></td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        }
+
+        <!-- ==================== MÓDULO 4: CLIENTES & GUÍAS ==================== -->
+        @if (modulo == "directorio")
+        {
+            <div class="split-layout">
+                <div class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <h2>Registro de Clientes</h2>
+                            <p>Clase derivada de Persona (POO)</p>
+                        </div>
+                    </div>
+                    <div class="form-group"><label>Nombre Completo</label><input type="text" @bind="formCliente.NombreCompleto" /></div>
+                    <div class="grid-form-2">
+                        <div class="form-group"><label>Cédula / Pasaporte</label><input type="text" @bind="formCliente.Documento" /></div>
+                        <div class="form-group"><label>Teléfono</label><input type="text" @bind="formCliente.Telefono" /></div>
+                    </div>
+                    <div class="grid-form-2">
+                        <div class="form-group"><label>Correo Electrónico</label><input type="email" @bind="formCliente.Email" /></div>
+                        <div class="form-group"><label>Nacionalidad</label><input type="text" @bind="formCliente.Nacionalidad" /></div>
+                    </div>
+                    <button class="btn-navy full" @onclick="GuardarCliente">Registrar Cliente</button>
+
+                    <div class="table-scroll mt-20">
+                        <table>
+                            <thead><tr><th>Cliente</th><th>Documento</th><th>Teléfono</th><th>Origen</th></tr></thead>
+                            <tbody>
+                                @foreach (var c in clientes)
+                                {
+                                    <tr><td><strong>@c.NombreCompleto</strong></td><td>@c.Documento</td><td>@c.Telefono</td><td>@c.DetalleExtra</td></tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <h2>Registro de Guías Certificados</h2>
+                            <p>Clase derivada de Persona con especialización marítima</p>
+                        </div>
+                    </div>
+                    <div class="form-group"><label>Nombre Completo</label><input type="text" @bind="formGuia.NombreCompleto" /></div>
+                    <div class="grid-form-2">
+                        <div class="form-group"><label>Cédula / Licencia</label><input type="text" @bind="formGuia.Documento" /></div>
+                        <div class="form-group"><label>Teléfono</label><input type="text" @bind="formGuia.Telefono" /></div>
+                    </div>
+                    <div class="grid-form-2">
+                        <div class="form-group"><label>Correo Electrónico</label><input type="email" @bind="formGuia.Email" /></div>
+                        <div class="form-group"><label>Idiomas</label><input type="text" @bind="formGuia.Idiomas" /></div>
+                    </div>
+                    <div class="grid-form-2">
+                        <div class="form-group"><label>Certificación</label><input type="text" @bind="formGuia.Certificacion" /></div>
+                        <div class="form-group"><label>Especialidad</label><input type="text" @bind="formGuia.Especialidad" /></div>
+                    </div>
+                    <button class="btn-coral full" @onclick="GuardarGuia">Registrar Guía Acuático</button>
+
+                    <div class="table-scroll mt-20">
+                        <table>
+                            <thead><tr><th>Guía</th><th>Especialidad</th><th>Certificación</th></tr></thead>
+                            <tbody>
+                                @foreach (var g in guias)
+                                {
+                                    <tr><td><strong>@g.NombreCompleto</strong></td><td>@g.DetalleExtra</td><td><small>@g.SubDetalle</small></td></tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        }
+    </div>
+</div>
+
+<style>
+    :root {
+        --navy-950: #07172b;
+        --navy-900: #0b2545;
+        --navy-800: #13315c;
+        --navy-700: #1d4e89;
+        --cyan-600: #0077b6;
+        --cyan-100: #e0f2fe;
+        --coral-600: #ea580c;
+        --coral-500: #f97316;
+        --coral-100: #ffedd5;
+        --bg: #f0f5fa;
+        --surface: #ffffff;
+        --border: #d8e3ef;
+        --ink: #0f172a;
+        --muted: #475569;
+    }
+
+    .marine-shell { min-height: 100vh; color: var(--ink); padding-bottom: 42px; }
+
+    /* TOP NAVBAR */
+    .navbar {
+        background: var(--navy-950);
+        color: #fff;
+        padding: 14px 32px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 18px;
+        flex-wrap: wrap;
+        border-bottom: 3px solid var(--coral-500);
+        position: sticky;
+        top: 0;
+        z-index: 30;
+    }
+    .nav-left { display: flex; align-items: center; gap: 12px; }
+    .logo-mark {
+        width: 42px; height: 42px; border-radius: 12px;
+        background: linear-gradient(135deg, var(--coral-500), var(--coral-600));
+        display: grid; place-items: center; color: #fff;
+        box-shadow: 0 4px 14px rgba(249, 115, 22, .4);
+    }
+    .brand-title { font-size: 1.15rem; font-weight: 800; letter-spacing: -.02em; }
+    .brand-title span { color: #fb923c; }
+    .brand-sub { font-size: .74rem; color: #94a3b8; }
+
+    .nav-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .tab-btn {
+        background: transparent; border: none; color: #cbd5e1;
+        padding: 9px 15px; border-radius: 9px; font-weight: 600; font-size: .88rem;
+        cursor: pointer; display: flex; align-items: center; gap: 7px; transition: all .15s;
+    }
+    .tab-btn:hover { background: rgba(255,255,255,.08); color: #fff; }
+    .tab-btn.active { background: var(--navy-700); color: #fff; box-shadow: inset 0 -2px 0 var(--coral-500); }
+    .tab-count { background: var(--coral-500); color: #fff; font-size: .72rem; padding: 1px 7px; border-radius: 999px; }
+
+    .nav-right { display: flex; align-items: center; gap: 10px; }
+    .status-chip { display: flex; align-items: center; gap: 7px; font-size: .78rem; font-weight: 600; padding: 6px 12px; border-radius: 999px; }
+    .status-chip.ok { background: rgba(16,185,129,.18); color: #6ee7b7; }
+    .status-chip.err { background: rgba(239,68,68,.22); color: #fca5a5; }
+    .led { width: 8px; height: 8px; border-radius: 50%; background: currentColor; display: inline-block; }
+    .btn-ghost-light { background: rgba(255,255,255,.1); color: #fff; border: 1px solid rgba(255,255,255,.2); border-radius: 9px; padding: 6px 11px; cursor: pointer; font-weight: 700; }
+
+    /* HERO */
+    .hero-strip {
+        background: linear-gradient(120deg, var(--navy-900) 0%, var(--navy-800) 55%, var(--cyan-600) 100%);
+        color: #fff;
+        padding: 28px 32px;
+    }
+    .hero-content { max-width: 1340px; margin: 0 auto; display: flex; justify-content: space-between; align-items: center; gap: 20px; flex-wrap: wrap; }
+    .hero-kicker { display: inline-block; font-size: .72rem; font-weight: 700; letter-spacing: .08em; color: #fdba74; background: rgba(249,115,22,.18); border: 1px solid rgba(251,146,60,.35); padding: 4px 10px; border-radius: 999px; margin-bottom: 8px; }
+    .hero-strip h1 { margin: 0 0 6px; font-size: 1.7rem; font-weight: 800; letter-spacing: -.02em; }
+    .hero-strip p { margin: 0; color: #dbeafe; font-size: .94rem; }
+    .hero-cta { display: flex; gap: 10px; }
+
+    .container { max-width: 1340px; margin: -18px auto 0; padding: 0 24px; }
+
+    /* BUTTONS */
+    .btn-coral { background: linear-gradient(135deg, var(--coral-500), var(--coral-600)); color: #fff; border: none; padding: 11px 18px; border-radius: 10px; font-weight: 700; font-size: .88rem; cursor: pointer; box-shadow: 0 6px 16px rgba(234, 88, 12, .28); }
+    .btn-coral:hover { filter: brightness(1.06); }
+    .btn-coral-sm { background: var(--coral-500); color: #fff; border: none; padding: 9px 14px; border-radius: 9px; font-weight: 700; font-size: .83rem; cursor: pointer; }
+    .btn-coral-sm:hover { background: var(--coral-600); }
+    .btn-navy { background: var(--navy-800); color: #fff; border: none; padding: 11px 18px; border-radius: 10px; font-weight: 700; font-size: .88rem; cursor: pointer; }
+    .btn-navy:hover { background: var(--navy-900); }
+    .btn-navy-outline { background: rgba(255,255,255,.12); color: #fff; border: 1px solid rgba(255,255,255,.35); padding: 10px 16px; border-radius: 10px; font-weight: 600; font-size: .88rem; cursor: pointer; }
+    .btn-cancel-sm { background: #fee2e2; color: #b91c1c; border: 1px solid #fecaca; padding: 5px 10px; border-radius: 7px; font-weight: 700; font-size: .76rem; cursor: pointer; }
+    .full { width: 100%; }
+    .mt-20 { margin-top: 20px; }
+
+    /* ALERTS */
+    .alert-banner { display: flex; justify-content: space-between; align-items: center; padding: 13px 18px; border-radius: 12px; margin-bottom: 18px; font-weight: 600; font-size: .9rem; }
+    .alert-banner button { background: none; border: none; cursor: pointer; font-weight: 800; color: inherit; }
+    .alert-banner.ok { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
+    .alert-banner.err { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
+
+    /* METRICS */
+    .metrics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px; margin-bottom: 22px; }
+    .metric-card { background: var(--surface); border: 1px solid var(--border); border-radius: 15px; padding: 18px 20px; box-shadow: 0 6px 20px rgba(11, 37, 69, .05); }
+    .metric-card.highlight-coral { background: linear-gradient(135deg, var(--navy-900), var(--navy-700)); color: #fff; border-bottom: 4px solid var(--coral-500); }
+    .metric-header { display: flex; justify-content: space-between; align-items: center; font-size: .72rem; font-weight: 700; color: var(--muted); }
+    .metric-card.highlight-coral .metric-header { color: #cbd5e1; }
+    .pill-navy { background: #e2e8f0; color: var(--navy-900); padding: 3px 8px; border-radius: 999px; }
+    .pill-cyan { background: var(--cyan-100); color: var(--cyan-600); padding: 3px 8px; border-radius: 999px; }
+    .pill-white { background: var(--coral-500); color: #fff; padding: 3px 8px; border-radius: 999px; }
+    .metric-number { font-size: 1.75rem; font-weight: 800; color: var(--navy-900); margin: 8px 0 4px; }
+    .metric-number span { font-size: .95rem; font-weight: 600; color: var(--muted); }
+    .metric-card.highlight-coral .metric-number { color: #fff; }
+    .metric-foot { font-size: .78rem; color: var(--muted); }
+    .metric-card.highlight-coral .metric-foot { color: #dbeafe; }
+
+    /* PANELS & FORMS */
+    *, *::before, *::after { box-sizing: border-box; }
+    .split-layout { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 20px; align-items: start; }
+    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 22px; min-width: 0; overflow: hidden; box-shadow: 0 6px 20px rgba(11, 37, 69, .04); }
+    .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; border-bottom: 1px solid #e8eef5; padding-bottom: 13px; margin-bottom: 16px; }
+    .panel-head h2 { margin: 0 0 3px; font-size: 1.08rem; font-weight: 800; color: var(--navy-900); }
+    .panel-head p { margin: 0; font-size: .82rem; color: var(--muted); }
+
+    .search-input { padding: 8px 12px; border: 1px solid var(--border); border-radius: 9px; font-size: .85rem; min-width: 200px; }
+    .form-group { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; min-width: 0; }
+    .form-group label, .pax-builder label { font-size: .8rem; font-weight: 700; color: var(--navy-800); }
+    input, select { width: 100%; max-width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 9px; font-size: .9rem; background: #f8fafc; color: var(--ink); font-family: inherit; }
+    input:focus, select:focus { outline: 2px solid var(--cyan-600); background: #fff; }
+    .grid-form-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-width: 0; }
+    .grid-form-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; min-width: 0; }
+
+    .pax-builder { background: #f8fafc; border: 1px dashed #94a3b8; border-radius: 12px; padding: 14px; margin-bottom: 14px; min-width: 0; }
+    .pax-inputs { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, .65fr) minmax(0, 1.15fr) minmax(0, 1.2fr) auto; gap: 8px; margin-top: 8px; align-items: center; min-width: 0; }
+    .manifest-list { display: flex; flex-direction: column; gap: 7px; margin-bottom: 14px; }
+    .manifest-row { display: flex; justify-content: space-between; align-items: center; background: #eff6ff; border: 1px solid #bfdbfe; padding: 8px 12px; border-radius: 9px; font-size: .84rem; }
+    .manifest-row button { background: none; border: none; color: #dc2626; font-weight: 700; cursor: pointer; }
+
+    .summary-strip { display: flex; justify-content: space-between; align-items: center; background: var(--navy-950); color: #fff; padding: 12px 16px; border-radius: 10px; margin-bottom: 14px; font-size: .86rem; }
+    .summary-strip span { margin-right: 14px; color: #cbd5e1; }
+    .total-due strong { color: #fb923c; font-size: 1.08rem; }
+
+    /* TOUR CARDS */
+    .tour-grid { display: flex; flex-direction: column; gap: 14px; }
+    .tour-card { border: 1px solid var(--border); border-radius: 14px; padding: 16px; background: #fbfdff; transition: transform .15s; }
+    .tour-card:hover { transform: translateY(-2px); border-color: #93c5fd; }
+    .tour-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+    .cat-badge { background: var(--cyan-100); color: var(--navy-800); font-size: .74rem; font-weight: 700; padding: 3px 9px; border-radius: 6px; }
+    .price-tag { font-size: 1.15rem; font-weight: 800; color: var(--coral-600); }
+    .price-tag small { font-size: .75rem; color: var(--muted); font-weight: 500; }
+    .tour-card h3 { margin: 4px 0; font-size: 1.02rem; color: var(--navy-900); }
+    .tour-loc { margin: 0 0 8px; font-size: .82rem; color: var(--muted); }
+    .tour-meta { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: .8rem; color: var(--navy-800); margin-bottom: 12px; }
+
+    .cap-box { margin-bottom: 12px; }
+    .cap-labels { display: flex; justify-content: space-between; font-size: .78rem; color: var(--muted); margin-bottom: 5px; }
+    .progress-track { height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+    .progress-bar { height: 100%; background: linear-gradient(90deg, var(--cyan-600), var(--navy-700)); border-radius: 999px; }
+    .progress-bar.high { background: linear-gradient(90deg, var(--coral-500), var(--coral-600)); }
+
+    /* TABLES */
+    .table-scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 11px 12px; border-bottom: 1px solid #e8eef5; font-size: .85rem; }
+    th { font-size: .74rem; text-transform: uppercase; letter-spacing: .04em; color: var(--navy-800); background: #f8fafc; }
+    .code-pill { font-family: monospace; background: #e2e8f0; color: var(--navy-900); padding: 3px 7px; border-radius: 6px; font-weight: 700; font-size: .78rem; }
+    .st-badge { padding: 4px 10px; border-radius: 999px; font-size: .74rem; font-weight: 700; }
+    .st-ok { background: #dcfce7; color: #166534; }
+    .st-warn { background: var(--coral-100); color: #9a3412; }
+    .st-err { background: #fee2e2; color: #991b1b; }
+
+    .empty-box { text-align: center; padding: 36px 18px; color: var(--muted); }
+    .empty-icon { font-size: 2rem; margin-bottom: 8px; }
+
+    @@media (max-width: 960px) {
+        .split-layout, .grid-form-2, .grid-form-3, .pax-inputs { grid-template-columns: 1fr; }
+    }
+</style>
+
+@code {
+    private string modulo = "resumen";
+    private bool apiActiva;
+    private string? alertaTexto;
+    private bool alertaError;
+    private string filtroExcursion = string.Empty;
+
+    private List<ExcursionViewModel> excursiones = new();
+    private List<ReservaViewModel> reservas = new();
+    private List<PersonaViewModel> clientes = new();
+    private List<PersonaViewModel> guias = new();
+    private List<ParticipanteDraft> listaPasajeros = new();
+
+    private ReservaFormModel formReserva = new();
+    private PagoFormModel formPago = new();
+    private ExcursionFormModel formExcursion = new();
+    private ClienteFormModel formCliente = new();
+    private GuiaFormModel formGuia = new();
+
+    private string paxNombre = string.Empty;
+    private int paxEdad = 26;
+    private string paxNivelNado = "Intermedio";
+    private string paxObs = string.Empty;
+
+    private IEnumerable<ExcursionViewModel> ExcursionesFiltradas =>
+        string.IsNullOrWhiteSpace(filtroExcursion)
+            ? excursiones
+            : excursiones.Where(e =>
+                e.Titulo.Contains(filtroExcursion, StringComparison.OrdinalIgnoreCase) ||
+                e.Ubicacion.Contains(filtroExcursion, StringComparison.OrdinalIgnoreCase));
+
+    protected override async Task OnInitializedAsync() => await CargarDatos();
+
+    private void CambiarModulo(string nuevo)
+    {
+        modulo = nuevo;
+        alertaTexto = null;
+    }
+
+    private void IrAReservar(int excursionId)
+    {
+        formReserva.ExcursionId = excursionId;
+        CambiarModulo("reservas");
+    }
+
+    private async Task CargarDatos()
+    {
+        try
+        {
+            excursiones = await Api.GetExcursionesAsync();
+            reservas = await Api.GetReservasAsync();
+            clientes = await Api.GetClientesAsync();
+            guias = await Api.GetGuiasAsync();
+
+            if (excursiones.Count > 0 && formReserva.ExcursionId == 0) formReserva.ExcursionId = excursiones[0].Id;
+            if (clientes.Count > 0 && formReserva.ClienteId == 0) formReserva.ClienteId = clientes[0].Id;
+            if (guias.Count > 0 && formExcursion.GuiaId == 0) formExcursion.GuiaId = guias[0].Id;
+
+            var primeraConSaldo = reservas.FirstOrDefault(r => r.Estado != "Cancelada" && r.SaldoPendiente > 0);
+            if (primeraConSaldo is not null && formPago.ReservaId == 0)
+            {
+                formPago.ReservaId = primeraConSaldo.Id;
+                formPago.Monto = primeraConSaldo.SaldoPendiente;
+            }
+
+            apiActiva = true;
+        }
+        catch (Exception ex)
+        {
+            apiActiva = false;
+            Notificar($"Error de conexión con la API: {ex.Message}", true);
+        }
+    }
+
+    private int OcupacionGlobalPct()
+    {
+        var max = excursiones.Sum(e => e.CupoMaximo);
+        if (max == 0) return 0;
+        var disp = excursiones.Sum(e => e.CupoDisponible);
+        return (int)Math.Round((max - disp) * 100.0 / max);
+    }
+
+    private decimal TarifaSeleccionada() =>
+        excursiones.FirstOrDefault(e => e.Id == formReserva.ExcursionId)?.PrecioPorPersona ?? 0m;
+
+    private decimal TotalEstimadoReserva() => TarifaSeleccionada() * listaPasajeros.Count;
+
+    private void AutocompletarMontoSaldo()
+    {
+        var res = reservas.FirstOrDefault(r => r.Id == formPago.ReservaId);
+        if (res is not null) formPago.Monto = res.SaldoPendiente;
+    }
+
+    private void AgregarPasajero()
+    {
+        if (string.IsNullOrWhiteSpace(paxNombre)) return;
+        listaPasajeros.Add(new ParticipanteDraft(
+            paxNombre.Trim(),
+            paxEdad,
+            paxNivelNado,
+            string.IsNullOrWhiteSpace(paxObs) ? "Ninguna" : paxObs.Trim()
+        ));
+        paxNombre = string.Empty;
+        paxObs = string.Empty;
+    }
+
+    private async Task GuardarReserva()
+    {
+        if (listaPasajeros.Count == 0)
+        {
+            Notificar("Agrega al menos un pasajero al manifiesto antes de confirmar.", true);
+            return;
+        }
+
+        var resp = await Api.CrearReservaAsync(new
+        {
+            formReserva.ExcursionId,
+            formReserva.ClienteId,
+            formReserva.NotasOperativas,
+            Participantes = listaPasajeros
+        });
+
+        if (resp.IsSuccessStatusCode)
+        {
+            listaPasajeros.Clear();
+            formReserva.NotasOperativas = string.Empty;
+            Notificar("Reserva registrada y cupos descontados en SQL Server.", false);
+            await CargarDatos();
+        }
+        else
+        {
+            Notificar($"No se pudo registrar la reserva: {await resp.Content.ReadAsStringAsync()}", true);
+        }
+    }
+
+    private async Task GuardarPago()
+    {
+        if (formPago.ReservaId <= 0)
+        {
+            Notificar("Selecciona una reserva válida.", true);
+            return;
+        }
+
+        var resp = await Api.RegistrarPagoAsync(formPago);
+        if (resp.IsSuccessStatusCode)
+        {
+            Notificar("Cobro registrado y saldo actualizado.", false);
+            await CargarDatos();
+        }
+        else
+        {
+            Notificar($"Error al registrar pago: {await resp.Content.ReadAsStringAsync()}", true);
+        }
+    }
+
+    private async Task CancelarReserva(int id)
+    {
+        var resp = await Api.CancelarReservaAsync(id);
+        if (resp.IsSuccessStatusCode)
+        {
+            Notificar("Reserva cancelada y cupos liberados nuevamente.", false);
+            await CargarDatos();
+        }
+        else
+        {
+            Notificar($"Error al cancelar: {await resp.Content.ReadAsStringAsync()}", true);
+        }
+    }
+
+    private async Task GuardarExcursion()
+    {
+        var resp = await Api.CrearExcursionAsync(formExcursion);
+        if (resp.IsSuccessStatusCode)
+        {
+            formExcursion = new() { GuiaId = guias.FirstOrDefault()?.Id ?? 1 };
+            Notificar("Nueva salida acuática publicada en cartelera.", false);
+            await CargarDatos();
+        }
+        else
+        {
+            Notificar($"Error al publicar salida: {await resp.Content.ReadAsStringAsync()}", true);
+        }
+    }
+
+    private async Task GuardarCliente()
+    {
+        var resp = await Api.CrearClienteAsync(formCliente);
+        if (resp.IsSuccessStatusCode)
+        {
+            formCliente = new();
+            Notificar("Cliente registrado correctamente.", false);
+            await CargarDatos();
+        }
+        else
+        {
+            Notificar($"Error al guardar cliente: {await resp.Content.ReadAsStringAsync()}", true);
+        }
+    }
+
+    private async Task GuardarGuia()
+    {
+        var resp = await Api.CrearGuiaAsync(formGuia);
+        if (resp.IsSuccessStatusCode)
+        {
+            formGuia = new();
+            Notificar("Guía certificado añadido al equipo.", false);
+            await CargarDatos();
+        }
+        else
+        {
+            Notificar($"Error al guardar guía: {await resp.Content.ReadAsStringAsync()}", true);
+        }
+    }
+
+    private string ClaseEstado(string estado) => estado switch
+    {
+        "Confirmada" => "st-ok",
+        "Cancelada" => "st-err",
+        _ => "st-warn"
+    };
+
+    private void Notificar(string msg, bool error)
+    {
+        alertaTexto = msg;
+        alertaError = error;
+    }
+}
